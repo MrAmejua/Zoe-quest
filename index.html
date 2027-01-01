@@ -1,10 +1,10 @@
 <!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Zoe no Quest — V6</title>
+<title>Zoe no Quest — V7</title>
 <style>body{margin:0;font-family:system-ui;background:#10131a;color:#eee;text-align:center}h1{font-size:22px;margin:18px}p{opacity:.88;max-width:580px;margin:8px auto;padding:0 16px;line-height:1.45}button{font-size:17px;padding:12px 22px;margin:8px;border-radius:12px;border:0;background:#7c5cff;color:#fff;cursor:pointer}#ar{background:#00b894}#estado{font-size:14px;opacity:.75}canvas{display:block}input,textarea{font-size:16px;padding:11px;border-radius:10px;border:1px solid #445;background:#171c28;color:#eee;width:min(92vw,560px);box-sizing:border-box;margin:6px}textarea{height:64px}#resposta{white-space:pre-wrap;text-align:left;background:#171c28;border:1px solid #334;border-radius:12px;padding:12px 16px;min-height:24px}.pequeno{font-size:13px;opacity:.75}button.sec{background:#33415c}</style>
 <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script></head>
-<body><h1>Zoe no Quest — V6</h1>
-<p>Abre no browser do Quest 3 e toca em <b>Entrar em AR</b>. Na V6 apareço à tua frente, com os pés no chão, o painel de conversa e os botões bem visíveis: aponta com qualquer comando e prime o gatilho num botão. O gatilho já não me teleporta. Se me perderes de vista, prime o botão lateral (grip) de qualquer comando para me recentrares à tua frente. Cola a chave do Gemini aqui em baixo (fica só neste browser) e escreve-me.</p>
-<button id="ar">Entrar em AR</button><button id="falar">🔊 Falar</button>
+<body><h1>Zoe no Quest — V7</h1>
+<p>Abre no browser do Quest 3 e toca em <b>Entrar em AR</b>. Na V7 já falo e ouço: prime <b>🎤 Falar comigo</b> dentro de AR e fala em português — vês o que estou a ouvir no painel e respondo por voz. Aponta com qualquer comando e prime o gatilho num botão; o gatilho não me teleporta. Se me perderes de vista, prime o botão lateral (grip) de qualquer comando para me recentrares à tua frente. Cola a chave do Gemini aqui em baixo (fica só neste browser; serve para o cérebro e para a minha voz) e escreve-me ou fala comigo.</p>
+<button id="ar">Entrar em AR</button><button id="falar">🔊 Falar</button><button id="vozToggle" class="sec">Voz das respostas: ligada</button>
 <p id="estado">A preparar…</p>
 <div id="chaveBox">
 <input id="chave" type="password" autocomplete="off" placeholder="Cola aqui a chave do Gemini (Google AI Studio)">
@@ -139,21 +139,87 @@ let historico=[]; // contents para o Gemini (só nesta sessão)
 function wrap(x,texto,maxW){const palavras=String(texto).split(/\s+/);const linhas=[];let l='';
  for(const w of palavras){const t=l?l+' '+w:w;if(x.measureText(t).width>maxW&&l){linhas.push(l);l=w;}else l=t;}
  if(l)linhas.push(l);return linhas;}
+let estadoConversa='',modeloUsado='',vozNota='';
 const chatPanel=panel(1.30,.86,(x,W,H)=>{bg(x,W,H,'Conversa');
  let y=158;
  if(ultimaPergunta){x.font='bold 38px system-ui';x.fillStyle='#9fb0ff';
   wrap(x,'Tu: '+ultimaPergunta,W-96).slice(0,2).forEach(l=>{x.fillText(l,48,y);y+=50;});y+=14;}
  x.font='42px system-ui';x.fillStyle='#eef1ff';
- wrap(x,'Zoe: '+ultimaResposta,W-96).slice(0,8).forEach(l=>{x.fillText(l,48,y);y+=54;});});
+ wrap(x,'Zoe: '+ultimaResposta,W-96).slice(0,6).forEach(l=>{x.fillText(l,48,y);y+=54;});
+ x.font='32px system-ui';x.fillStyle='#8fa0d8';
+ const rodape=[estadoConversa,vozNota,modeloUsado?'modelo: '+modeloUsado:''].filter(Boolean).join('  ·  ');
+ if(rodape)x.fillText(rodape.slice(0,64),48,H-26);});
 chatPanel.position.set(.14,1.62,.12);chatPanel.rotation.y=.02;grupo.add(chatPanel);
 function mostrarResposta(t,pergunta){ultimaResposta=t;
  if(pergunta!==undefined)ultimaPergunta=pergunta;
  chatPanel.userData.redraw();
  document.getElementById('resposta').textContent=t;}
-function falarTexto(t){animarFala(t);try{if(!('speechSynthesis' in window))return;
- const u=new SpeechSynthesisUtterance(t);u.lang='pt-PT';u.rate=1;
- const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.toLowerCase().startsWith('pt'));
- if(v)u.voice=v;speechSynthesis.cancel();speechSynthesis.speak(u);}catch(e){}}
+function definirEstado(t){estadoConversa=t||'';chatPanel.userData.redraw();}
+// ---- V7: voz das respostas via Gemini TTS (o browser do Quest não tem speechSynthesis) ----
+const VOZ_LS='zoe_voz_respostas';
+let vozLigada=localStorage.getItem(VOZ_LS)!=='0';
+let audioCtx=null,fonteTTS=null;
+const MODELOS_TTS=['gemini-3.8-flash-lite-tts','gemini-3.8-flash-tts','gemini-2.5-flash-preview-tts'];
+function pararVoz(){try{if(fonteTTS){fonteTTS.onended=null;fonteTTS.stop();}}catch(e){}
+ fonteTTS=null;falarAte=0;
+ try{if('speechSynthesis' in window)speechSynthesis.cancel();}catch(e){}}
+function b64ParaBytes(b64){const bin=atob(b64);const b=new Uint8Array(bin.length);
+ for(let i=0;i<bin.length;i++)b[i]=bin.charCodeAt(i);return b;}
+async function tocarAudioTTS(dados,mime){
+ if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+ if(audioCtx.state==='suspended')await audioCtx.resume();
+ let buffer=null;
+ if(/wav|wave/i.test(mime||'')){
+  buffer=await audioCtx.decodeAudioData(dados.buffer.slice(dados.byteOffset,dados.byteOffset+dados.byteLength));
+ }else{ // PCM16 mono (audio/l16;rate=24000 ou semelhante)
+  const m=/rate=(\d+)/.exec(mime||'');const taxa=m?+m[1]:24000;
+  const n=Math.floor(dados.byteLength/2);
+  buffer=audioCtx.createBuffer(1,n,taxa);
+  const canal=buffer.getChannelData(0);const vista=new DataView(dados.buffer,dados.byteOffset,dados.byteLength);
+  for(let i=0;i<n;i++)canal[i]=vista.getInt16(i*2,true)/32768;}
+ pararVoz();
+ const fonte=audioCtx.createBufferSource();fonte.buffer=buffer;fonte.connect(audioCtx.destination);
+ fonteTTS=fonte;definirEstado('a falar…');animarFalaSegundos(buffer.duration);
+ fonte.onended=()=>{if(fonteTTS===fonte){fonteTTS=null;definirEstado('');}};
+ fonte.start();}
+async function falarResposta(texto){
+ if(!vozLigada)return;
+ const chave=localStorage.getItem(CHAVE_LS);
+ if(!chave){vozNota='sem voz agora (sem chave)';definirEstado('');return;}
+ let ler=String(texto||'').trim();if(!ler)return;
+ if(ler.length>400){ler=ler.slice(0,400);const corte=Math.max(ler.lastIndexOf('. '),ler.lastIndexOf('! '),ler.lastIndexOf('? '));
+  ler=(corte>150?ler.slice(0,corte+1):ler.replace(/\s+\S*$/,''))+'…';}
+ definirEstado('a preparar a voz…');
+ // Instrução de estilo separada do texto a ler, no formato aceite pela API TTS.
+ const corpo={contents:[{parts:[{text:'Lê o texto seguinte em português de Portugal, com voz feminina suave e calorosa, ritmo natural. Não leias esta instrução, lê só o texto depois dos dois pontos: '+ler}]}],
+  generationConfig:{responseModalities:['AUDIO'],
+   speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:'Aoede'}}}}};
+ for(const modelo of MODELOS_TTS){
+  try{
+   const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+modelo+':generateContent',
+    {method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':chave},body:JSON.stringify(corpo)});
+   if(!r.ok){if(r.status===404||r.status===429||r.status===503)continue;break;}
+   const j=await r.json();
+   const parte=(j.candidates?.[0]?.content?.parts||[]).find(p=>p.inlineData&&p.inlineData.data);
+   if(!parte)continue;
+   vozNota='';await tocarAudioTTS(b64ParaBytes(parte.inlineData.data),parte.inlineData.mimeType||'');
+   return;
+  }catch(e){/* tenta o modelo seguinte */}
+ }
+ // Fallback só onde existe (fora do Quest): síntese do browser.
+ if('speechSynthesis' in window){try{const u=new SpeechSynthesisUtterance(ler);u.lang='pt-PT';
+  const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.toLowerCase().startsWith('pt'));
+  if(v)u.voice=v;vozNota='';definirEstado('a falar…');animarFala(ler);
+  u.onend=()=>definirEstado('');speechSynthesis.cancel();speechSynthesis.speak(u);return;}catch(e){}}
+ vozNota='sem voz agora (quota/erro)';definirEstado('');}
+function atualizarBotaoVoz(){
+ const b=document.getElementById('vozToggle');
+ if(b)b.textContent='Voz das respostas: '+(vozLigada?'ligada':'desligada');
+ if(typeof btnVozAR!=='undefined'&&btnVozAR){btnVozAR.userData.estadoBtn.rotulo=vozLigada?'🔊 Voz: ligada':'🔇 Voz: desligada';btnVozAR.userData.redraw();}}
+function alternarVoz(){vozLigada=!vozLigada;localStorage.setItem(VOZ_LS,vozLigada?'1':'0');
+ if(!vozLigada)pararVoz();atualizarBotaoVoz();
+ mostrarResposta(vozLigada?'Voz das respostas ligada. Vou falar contigo.':'Voz das respostas desligada. Respondo só por texto no painel.');}
+document.getElementById('vozToggle').onclick=alternarVoz;
 const chaveEstado=document.getElementById('chaveEstado');
 function estadoChave(){chaveEstado.textContent=localStorage.getItem(CHAVE_LS)
  ?'Chave guardada só neste browser. Não está no código nem no repositório.'
@@ -172,33 +238,53 @@ const SISTEMA='És a Zoe, assistente pessoal do utilizador, nos óculos Meta Que
  +'Fala sempre em português de Portugal, trata-o por tu, respostas curtas (2 a 4 frases, salvo pedido contrário). '
  +'Estás num protótipo: vês painéis com a simulação BingX dele (sem dinheiro real) e o gráfico do BTC ao vivo, mas ainda não tens memórias pessoais nem acesso às contas dele — não inventes factos sobre ele. '
  +'Sem conselhos de investimento. Se não souberes, diz que não sabes.';
-const MODELOS=['gemini-flash-latest','gemini-2.5-flash','gemini-2.5-flash-lite'];
-async function perguntarGemini(texto){
+const MODELOS=['gemini-flash-lite-latest','gemini-3.5-flash-lite','gemini-3.1-flash-lite','gemini-flash-latest'];
+async function chamarGemini(corpo){
  const chave=localStorage.getItem(CHAVE_LS);
  if(!chave)throw new Error('SEM_CHAVE');
- historico.push({role:'user',parts:[{text:texto}]});
- const corpo={systemInstruction:{parts:[{text:SISTEMA}]},
-  contents:historico.slice(-12),
-  generationConfig:{temperature:.8,maxOutputTokens:400}};
  let ultimoErro=null;
  for(const modelo of MODELOS){
   let r;
   try{r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+modelo+':generateContent',
    {method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':chave},
     body:JSON.stringify(corpo)});}
-  catch(e){historico.pop();throw new Error('REDE');}
+  catch(e){throw new Error('REDE');}
   if(r.ok){const j=await r.json();
    const t=(j.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join('').trim();
-   if(t){historico.push({role:'model',parts:[{text:t}]});return t;}
-   historico.pop();throw new Error('VAZIO');}
+   if(t){modeloUsado=modelo;return t;}
+   throw new Error('VAZIO');}
   ultimoErro=r.status;
-  if(r.status===404)continue; // modelo indisponível nesta conta: tenta o próximo
-  historico.pop();
+  // 404 modelo indisponível, 429 quota, 503 sobrecarga: tenta automaticamente o seguinte.
+  if(r.status===404||r.status===429||r.status===503)continue;
   if(r.status===400||r.status===401||r.status===403)throw new Error('CHAVE');
-  if(r.status===429)throw new Error('QUOTA');
   throw new Error('HTTP'+r.status);
  }
- historico.pop();throw new Error('MODELO'+ultimoErro);}
+ if(ultimoErro===429)throw new Error('QUOTA');
+ throw new Error('MODELO'+ultimoErro);}
+async function perguntarGemini(texto){
+ historico.push({role:'user',parts:[{text:texto}]});
+ try{
+  const t=await chamarGemini({systemInstruction:{parts:[{text:SISTEMA}]},
+   contents:historico.slice(-12),
+   generationConfig:{temperature:.8,maxOutputTokens:400}});
+  historico.push({role:'model',parts:[{text:t}]});return t;
+ }catch(e){historico.pop();throw e;}}
+async function perguntarGeminiAudio(b64,mime){
+ // Sem reconhecimento de voz no browser: o Gemini transcreve e responde numa só chamada.
+ const prompt='Transcreve a mensagem de voz do utilizador e responde-lhe como Zoe. '
+  +'Formato obrigatório da resposta: primeira linha "TRANSCRICAO: <o que ele disse>", '
+  +'depois uma linha em branco e a tua resposta curta em português de Portugal.\n\n'
+  +'[Contexto atual: '+contextoAtual()+']';
+ const t=await chamarGemini({systemInstruction:{parts:[{text:SISTEMA}]},
+  contents:[...historico.slice(-10),
+   {role:'user',parts:[{inlineData:{mimeType:mime,data:b64}},{text:prompt}]}],
+  generationConfig:{temperature:.8,maxOutputTokens:500}});
+ const m=/^TRANSCRICAO:\s*(.+)$/im.exec(t);
+ const transcricao=m?m[1].trim():'(mensagem de voz)';
+ const resposta=t.replace(/^TRANSCRICAO:.*$/im,'').trim()||t;
+ historico.push({role:'user',parts:[{text:transcricao}]});
+ historico.push({role:'model',parts:[{text:resposta}]});
+ return {transcricao,resposta};}
 function contextoAtual(){
  let btc='BTC: preço ainda a carregar.';
  if(ultimoPreco){btc='BTC/USDT agora: '+ultimoPreco.toLocaleString('pt-PT',{minimumFractionDigits:2})+' $';
@@ -210,17 +296,18 @@ function contextoAtual(){
   +'Usa estes dados reais na resposta, sem inventar números.';}
 const btnEnviar=document.getElementById('enviar');
 let ocupado=false;
+const MSGS_ERRO={SEM_CHAVE:'Ainda não tenho a tua chave. Sai de AR um instante, cola-a no campo da chave da página e toca em Guardar chave neste browser.',
+ CHAVE:'O Gemini recusou a chave. Confirma se copiaste a chave toda do Google AI Studio e guarda outra vez.',
+ QUOTA:'Bati no limite gratuito do Gemini em todos os modelos por agora. Espera um bocadinho e tenta outra vez.',
+ REDE:'Não consegui chegar ao Gemini (rede ou browser). Verifica a ligação e tenta outra vez.',
+ VAZIO:'O Gemini respondeu vazio. Tenta outra vez, por favor.'};
+function mensagemErro(e){return MSGS_ERRO[e.message]||('Algo correu mal a falar com o Gemini ('+e.message+'). Tenta outra vez.');}
 async function enviarTexto(texto){
  if(!texto||ocupado)return;ocupado=true;btnEnviar.disabled=true;
- aPensar=true;mostrarResposta('A pensar…',texto);
+ aPensar=true;definirEstado('a pensar…');mostrarResposta('A pensar…',texto);
  try{const t=await perguntarGemini(texto+'\n\n[Contexto atual: '+contextoAtual()+']');
-  aPensar=false;mostrarResposta(t,texto);animarFala(t);falarTexto(t);}
- catch(e){const msgs={SEM_CHAVE:'Ainda não tenho a tua chave. Sai de AR um instante, cola-a no campo da chave da página e toca em Guardar chave neste browser.',
-   CHAVE:'O Gemini recusou a chave. Confirma se copiaste a chave toda do Google AI Studio e guarda outra vez.',
-   QUOTA:'Bati no limite gratuito do Gemini por agora. Espera um bocadinho e tenta outra vez.',
-   REDE:'Não consegui chegar ao Gemini (rede ou browser). Verifica a ligação e tenta outra vez.',
-   VAZIO:'O Gemini respondeu vazio. Tenta outra vez, por favor.'};
-  aPensar=false;const mErro=msgs[e.message]||('Algo correu mal a falar com o Gemini ('+e.message+'). Tenta outra vez.');mostrarResposta(mErro,texto);animarFala(mErro);}
+  aPensar=false;definirEstado('');mostrarResposta(t,texto);falarResposta(t);}
+ catch(e){aPensar=false;definirEstado('');const mErro=mensagemErro(e);mostrarResposta(mErro,texto);}
  ocupado=false;btnEnviar.disabled=false;}
 async function enviar(){const campo=document.getElementById('pergunta');
  const texto=campo.value.trim();if(!texto)return;
@@ -254,31 +341,119 @@ btnAR.onclick=async()=>{
 // ---- V4: botões clicáveis dentro de AR ----
 const botoes=[];
 function botaoAR(rotulo,x,y,acao){
- const estadoBtn={ativo:false};
+ const estadoBtn={ativo:false,rotulo};
  const m=panel(.62,.21,(c,W,H)=>{c.clearRect(0,0,W,H);
   c.fillStyle=estadoBtn.ativo?'#00b894':'rgba(38,30,80,.96)';
   c.beginPath();c.roundRect(8,8,W-16,H-16,44);c.fill();
   c.strokeStyle='#a58cff';c.lineWidth=6;c.stroke();
   c.fillStyle='#fff';c.font='bold 62px system-ui';c.textAlign='center';
-  c.fillText(rotulo,W/2,H/2+22);c.textAlign='left';});
+  c.fillText(estadoBtn.rotulo,W/2,H/2+22);c.textAlign='left';});
  m.position.set(x,y,.30);m.userData.acao=acao;m.userData.estadoBtn=estadoBtn;
  grupo.add(m);botoes.push(m);return m;}
+// ---- V7: ouvir — SpeechRecognition pt-PT (Quest Chromium 158+) ou gravação -> Gemini ----
+let recAtivo=null,gravador=null,streamMic=null,gravando=false;
+function pararMic(){try{if(streamMic)streamMic.getTracks().forEach(t=>t.stop());}catch(e){}streamMic=null;}
 function ouvirVoz(){
+ pararVoz();
+ if(recAtivo){try{recAtivo.stop();}catch(e){}return;} // segundo toque: termina já
+ if(gravando&&gravador){try{gravador.stop();}catch(e){}return;} // segundo toque: envia
  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
- if(!SR){mostrarResposta('Este browser dos óculos não tem reconhecimento de voz. Usa os outros botões aqui em AR, ou escreve-me na página fora de AR.','Falar comigo');return;}
- try{const rec=new SR();rec.lang='pt-PT';rec.interimResults=false;rec.maxAlternatives=1;
-  mostrarResposta('A ouvir… fala agora.','Falar comigo');
-  rec.onresult=ev=>{const t=(ev.results[0][0].transcript||'').trim();
-   if(t)enviarTexto(t);else mostrarResposta('Não percebi. Tenta outra vez.','Falar comigo');};
-  rec.onerror=()=>mostrarResposta('Não consegui ouvir (microfone ou permissão). Tenta outra vez ou usa os botões.','Falar comigo');
-  rec.start();}
- catch(e){mostrarResposta('O reconhecimento de voz falhou neste browser. Usa os outros botões.','Falar comigo');}}
+ if(SR)ouvirReconhecimento(SR);
+ else if(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&window.MediaRecorder)gravarParaGemini();
+ else mostrarResposta('Este browser não tem reconhecimento de voz nem gravação de microfone. Usa os outros botões aqui em AR, ou escreve-me na página fora de AR.','Falar comigo');}
+function ouvirReconhecimento(SR){
+ let final='',terminado=false;
+ try{
+  const rec=new SR();recAtivo=rec;
+  rec.lang='pt-PT';rec.interimResults=true;rec.continuous=false;rec.maxAlternatives=1;
+  definirEstado('a ouvir…');mostrarResposta('A ouvir… fala agora.','A ouvir: …');
+  const timeout=setTimeout(()=>{if(!terminado){try{rec.stop();}catch(e){}}},15000);
+  rec.onresult=ev=>{
+   let intermedio='';
+   for(let i=ev.resultIndex;i<ev.results.length;i++){
+    const t=ev.results[i][0].transcript||'';
+    if(ev.results[i].isFinal)final+=t;else intermedio+=t;}
+   const ouvido=(final+intermedio).trim();
+   if(ouvido)mostrarResposta('A ouvir…','A ouvir: '+ouvido);};
+  rec.onerror=ev=>{
+   if(terminado)return;terminado=true;clearTimeout(timeout);recAtivo=null;definirEstado('');
+   const erros={'not-allowed':'Sem permissão para o microfone. Aceita o microfone quando o browser perguntar e tenta outra vez.',
+    'service-not-allowed':'O browser bloqueou o reconhecimento de voz. Tenta outra vez ou escreve-me fora de AR.',
+    'no-speech':'Não ouvi nada. Prime Falar comigo e fala logo a seguir.',
+    'audio-capture':'Não encontrei microfone disponível. Verifica o microfone dos óculos.',
+    'network':'O reconhecimento de voz falhou por rede. Tenta outra vez daqui a pouco.',
+    'aborted':'Escuta cancelada.'};
+   if(final.trim()){enviarTexto(final.trim());return;}
+   mostrarResposta(erros[ev.error]||('Não consegui ouvir ('+(ev.error||'erro')+'). Tenta outra vez.'),'Falar comigo');};
+  rec.onend=()=>{
+   clearTimeout(timeout);recAtivo=null;
+   if(terminado)return;terminado=true;definirEstado('');
+   if(final.trim())enviarTexto(final.trim());
+   else mostrarResposta('Não percebi nada. Prime Falar comigo e fala em português, perto do microfone.','Falar comigo');};
+  rec.start();
+ }catch(e){recAtivo=null;definirEstado('');
+  if(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&window.MediaRecorder)gravarParaGemini();
+  else mostrarResposta('O reconhecimento de voz falhou neste browser. Usa os outros botões ou escreve-me fora de AR.','Falar comigo');}}
+async function gravarParaGemini(){
+ // Fallback honesto: grava até 15 s e o Gemini transcreve + responde numa chamada.
+ let stream;
+ try{stream=await navigator.mediaDevices.getUserMedia({audio:true});}
+ catch(e){mostrarResposta('Sem acesso ao microfone. Aceita a permissão do microfone e tenta outra vez.','Falar comigo');return;}
+ streamMic=stream;const pedacos=[];
+ try{gravador=new MediaRecorder(stream);}catch(e){pararMic();
+  mostrarResposta('Este browser não consegue gravar o microfone. Escreve-me na página fora de AR.','Falar comigo');return;}
+ gravador.ondataavailable=ev=>{if(ev.data&&ev.data.size)pedacos.push(ev.data);};
+ gravador.onstop=async()=>{
+  gravando=false;pararMic();definirEstado('');
+  const blob=new Blob(pedacos,{type:gravador.mimeType||'audio/webm'});
+  if(!blob.size){mostrarResposta('Não gravei nada. Tenta outra vez.','Falar comigo');return;}
+  await enviarAudio(blob);};
+ gravando=true;gravador.start();
+ definirEstado('a gravar…');
+ mostrarResposta('A gravar… fala agora. Prime Falar comigo outra vez para enviar (máx. 15 segundos).','Falar comigo');
+ setTimeout(()=>{if(gravando&&gravador){try{gravador.stop();}catch(e){}}},15000);}
+async function blobParaWav16k(blob){
+ // Converte a gravação (webm/opus etc.) para WAV PCM16 16 kHz mono, formato aceite pelo Gemini.
+ const buf=await blob.arrayBuffer();
+ if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+ const decodificado=await audioCtx.decodeAudioData(buf);
+ const taxa=16000,n=Math.floor(decodificado.duration*taxa);
+ const offline=new OfflineAudioContext(1,n,taxa);
+ const fonte=offline.createBufferSource();fonte.buffer=decodificado;
+ fonte.connect(offline.destination);fonte.start();
+ const renderizado=await offline.startRendering();
+ const canal=renderizado.getChannelData(0);
+ const wav=new ArrayBuffer(44+canal.length*2);const v=new DataView(wav);
+ const escreve=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i));};
+ escreve(0,'RIFF');v.setUint32(4,36+canal.length*2,true);escreve(8,'WAVEfmt ');
+ v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+ v.setUint32(24,taxa,true);v.setUint32(28,taxa*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);
+ escreve(36,'data');v.setUint32(40,canal.length*2,true);
+ for(let i=0;i<canal.length;i++){const x=Math.max(-1,Math.min(1,canal[i]));
+  v.setInt16(44+i*2,x<0?x*32768:x*32767,true);}
+ const bytes=new Uint8Array(wav);let bin='';
+ for(let i=0;i<bytes.length;i+=8192)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
+ return btoa(bin);}
+async function enviarAudio(blob){
+ if(ocupado)return;ocupado=true;btnEnviar.disabled=true;
+ aPensar=true;definirEstado('a pensar…');mostrarResposta('A pensar… (a transcrever a tua voz)','Mensagem de voz');
+ try{
+  const b64=await blobParaWav16k(blob);
+  const {transcricao,resposta}=await perguntarGeminiAudio(b64,'audio/wav');
+  aPensar=false;definirEstado('');mostrarResposta(resposta,transcricao);falarResposta(resposta);
+ }catch(e){aPensar=false;definirEstado('');
+  mostrarResposta(e.message==='SEM_CHAVE'||e.message==='CHAVE'||e.message==='QUOTA'||e.message==='REDE'
+   ?mensagemErro(e):'Não consegui tratar a gravação. Tenta outra vez, mais perto do microfone.','Mensagem de voz');}
+ ocupado=false;btnEnviar.disabled=false;}
 botaoAR('👋 Olá Zoe',-.20,1.06,()=>enviarTexto('Olá Zoe!'));
 botaoAR('₿ Como está o BTC?',.50,1.06,()=>enviarTexto('Como está o BTC?'));
 botaoAR('🎤 Falar comigo',-.20,.80,ouvirVoz);
 botaoAR('📊 Simulação',.50,.80,()=>enviarTexto('Faz-me um resumo da simulação.'));
 botaoAR('🔊 Falar',-.20,.54,tocarVozGravada);
 botaoAR('◎ Recentrar',.50,.54,()=>{colocarFrente();mostrarResposta('Pronto, voltei para a tua frente.');});
+const btnVozAR=botaoAR(vozLigada?'🔊 Voz: ligada':'🔇 Voz: desligada',-.20,.28,alternarVoz);
+botaoAR('⏹ Parar voz',.50,.28,()=>{pararVoz();definirEstado('');mostrarResposta('Parei a voz.');});
+atualizarBotaoVoz();
 
 const raycaster=new THREE.Raycaster();
 function colocarFrente(){
