@@ -199,12 +199,24 @@ async function falarResposta(texto){
  let ler=String(texto||'').trim();if(!ler)return;
  if(ler.length>400){ler=ler.slice(0,400);const corte=Math.max(ler.lastIndexOf('. '),ler.lastIndexOf('! '),ler.lastIndexOf('? '));
   ler=(corte>150?ler.slice(0,corte+1):ler.replace(/\s+\S*$/,''))+'…';}
+ // Limpar prefixos/markdown que nunca devem ser lidos em voz alta.
+ ler=ler.replace(/^\s*(zoe|resposta|transcricao|transcrição)\s*:\s*/i,'')
+  .replace(/^\s*l[êe]\s+(o\s+)?(texto\s+)?(seguinte)?\s*:\s*/i,'')
+  .replace(/[*_`#>]/g,'').trim();
+ if(!ler)return;
  definirEstado('a preparar a voz…');
- // Instrução de estilo separada do texto a ler, no formato aceite pela API TTS.
- const corpo={contents:[{parts:[{text:'Lê o texto seguinte em português de Portugal, com voz feminina suave e calorosa, ritmo natural. Não leias esta instrução, lê só o texto depois dos dois pontos: '+ler}]}],
-  generationConfig:{responseModalities:['AUDIO'],
-   speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:'Aoede'}}}}};
+ // V8: nos modelos TTS 3.8 o texto é transcrito à letra — a instrução de estilo
+ // vai em speechMetadata.style, separada, e em text vai SÓ o que é para dizer.
+ // (Era isto que fazia a voz ler a instrução em voz alta.)
+ const estilo='Português de Portugal, voz feminina suave e calorosa, ritmo natural de conversa.';
  for(const modelo of MODELOS_TTS){
+  const legado=modelo.includes('2.5');
+  const parte=legado
+   ?{text:'Diz em português de Portugal, voz feminina suave e calorosa: '+ler}
+   :{text:ler,speechMetadata:{style:estilo}};
+  const corpo={contents:[{parts:[parte]}],
+   generationConfig:{responseModalities:['AUDIO'],
+    speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:'Aoede'}}}}};
   try{
    const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+modelo+':generateContent',
     {method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':chave},body:JSON.stringify(corpo)});
